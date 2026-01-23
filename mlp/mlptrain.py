@@ -20,6 +20,7 @@ import matplotlib.pyplot as plt
 import glob
 import numpy as np
 import multiprocessing
+import time
 
 # 配置matplotlib支持中文显示
 plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
@@ -37,25 +38,38 @@ class EarlyStoppingCallback(BaseCallback):
     连续patience轮平均得分提升<min_delta则停止训练
     """
 
-    def __init__(self, check_freq_steps: int, min_delta: float = 5.0, patience: int = 3, verbose: int = 1):
+    def __init__(self, check_freq_steps: int, total_timesteps: int, min_delta: float = 5.0, patience: int = 3, verbose: int = 1):
         super().__init__(verbose)
         self.check_freq_steps = check_freq_steps
+        self.total_timesteps = total_timesteps
         self.min_delta = min_delta
         self.patience = patience
         self.wait_count = 0
         self.last_mean_reward = -np.inf
         self.next_check = check_freq_steps
+        self.start_time = time.time()
 
     def _on_step(self) -> bool:
         if self.num_timesteps >= self.next_check:
             self.next_check += self.check_freq_steps
+
+            # 计算ETA
+            elapsed_time = time.time() - self.start_time
+            if elapsed_time > 0:
+                fps = self.num_timesteps / elapsed_time
+                remaining_steps = self.total_timesteps - self.num_timesteps
+                eta_seconds = remaining_steps / fps
+                eta_str = time.strftime("%H:%M:%S", time.gmtime(eta_seconds))
+            else:
+                eta_str = "计算中..."
+
             # 仅保留核心逻辑，减少CPU计算
             if len(self.model.ep_info_buffer) >= 50:  # 至少50个episode再评估，减少波动
                 mean_reward = np.mean(
                     [ep_info["r"] for ep_info in list(self.model.ep_info_buffer)[-50:]])
                 if self.verbose > 0:
                     print(
-                        f"[{self.num_timesteps}步] 平均得分: {mean_reward:.2f}, 上一轮: {self.last_mean_reward:.2f}")
+                        f"[{self.num_timesteps}步] 平均得分: {mean_reward:.2f}, 上一轮: {self.last_mean_reward:.2f}, 预计剩余: {eta_str}")
 
                 improvement = mean_reward - self.last_mean_reward
                 if improvement < self.min_delta:
@@ -165,7 +179,13 @@ def main():
     print(f"检测到CPU核心数: {cpu_core_num}，将使用{num_cpu}个并行环境榨干性能")
 
     # 改用SubprocVecEnv
-    env = SubprocVecEnv([make_env(i, log_dir=log_dir) for i in range(num_cpu)])
+    # 核心优化：对于 Windows + 多核 CPU，SubprocVecEnv 的默认启动方式可能导致 GIL 锁竞争
+    # 显式指定 'spawn' 启动方式通常更稳定，虽然启动慢一点，但运行更独立
+    # 另外，对于 265KF 这种大小核架构，增加每个环境的负载 (n_steps) 比增加环境数更有效
+    env = SubprocVecEnv(
+        [make_env(i, log_dir=log_dir) for i in range(num_cpu)],
+        start_method='spawn'
+    )
 
     # 4. 初始化PPO模型（高性能CPU配置）
     print("初始化高性能CPU配置的PPO模型...")
@@ -173,17 +193,17 @@ def main():
         "MlpPolicy",
         env,
         learning_rate=0.0003,
-        n_steps=2048,    # 恢复标准步数，利用大内存优势
-        batch_size=512,  # 增大Batch Size，265KF的缓存和吞吐量完全能处理
-        n_epochs=10,     # 恢复标准训练轮数，保证收敛质量
+        n_steps=4096,    # 翻倍！让每个 CPU 核心一次跑更久，减少进程间通信频率
+        batch_size=2048,  # 翻倍！265KF 的 L3 缓存很大，大 Batch 能减少 Python 开销
+        n_epochs=10,
         gamma=0.99,
         gae_lambda=0.95,
         clip_range=0.2,
         ent_coef=0.01,
-        policy_kwargs=dict(net_arch=[512, 512, 256]),  # 大幅增加网络深度和宽度
+        policy_kwargs=dict(net_arch=[512, 512, 256]),
         verbose=1,
-        tensorboard_log=None,  # 如果想看图表可以开启，但在极速训练时会拖慢一点点IO
-        device="cpu"     # 训练阶段CPU往往比NPU/GPU（对于这种小模型）更快，因为没有数据拷贝开销
+        tensorboard_log=None,
+        device="cpu"
     )
     model.set_logger(new_logger)
 
@@ -194,9 +214,10 @@ def main():
 
     # 6. 早停回调（适配CPU，降低检查频率）
     early_stop_callback = EarlyStoppingCallback(
-        check_freq_steps=100000,  # 每10万步检查一次，减少计算
-        min_delta=5.0,
-        patience=3
+        check_freq_steps=100000,  # 每10万步检查一次
+        total_timesteps=TIMESTEPS,
+        min_delta=2.0,  # 降低提升阈值，只要有微小进步就不停
+        patience=10     # 大幅增加耐心，给AI更多时间去突破瓶颈
     )
 
     # 7. 开始训练

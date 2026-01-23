@@ -108,10 +108,10 @@ class SnakeEnv(gym.Env):
             grid_area = self.grid_size * self.grid_size
             space_ratio = available_space / (grid_area - len(self.snake))
 
-            # 危险预警惩罚：如果走入了死胡同 (可用空间 < 蛇身长度的一半)
-            # 加大惩罚力度，迫使 AI 在长身体时极其谨慎
-            if space_ratio < 0.3 and len(self.snake) > 10:
-                reward -= 5.0  # 从 -0.5 增加到 -5.0，痛感更强
+            # 危险预警惩罚：如果走入了死胡同 (可用空间 < 蛇身长度的 40%)
+            # 极度严厉的惩罚：与其进死胡同，不如现在就去死
+            if space_ratio < 0.4 and len(self.snake) > 10:
+                reward -= 10.0  # 惩罚翻倍！-5.0 -> -10.0
 
             if new_head == self.food:
                 reward = 10
