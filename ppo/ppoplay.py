@@ -1,5 +1,5 @@
 import time
-from snake_env import SnakeEnv
+from pposnake_env import SnakeEnv
 from stable_baselines3 import PPO
 import os
 

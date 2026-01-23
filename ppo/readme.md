@@ -33,7 +33,7 @@ pip install gymnasium stable-baselines3 pygame tensorboard
 
 ### 1. 训练模型 (Train)
 
-训练脚本会自动创建 4 个并行环境进行加速，通常 **10万步 (约1分钟)** 即可收敛。
+训练脚本会自动创建 cpu线程-2 个并行环境进行加速，通常 **10万步 (约1分钟)** 即可收敛。
 
 ```bash
 python train.py

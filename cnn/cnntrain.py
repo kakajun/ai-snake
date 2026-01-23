@@ -1,18 +1,26 @@
 """
-本文件实现了使用 PPO 算法训练贪吃蛇 AI 的完整流程。
+本文件实现了使用 PPO (Proximal Policy Optimization) 算法配合自定义卷积神经网络 (CNN) 训练贪吃蛇 AI 的完整流程。
+
+核心算法说明：
+是的，这仍然是 PPO 算法。
+PPO 是强化学习中的一种“策略优化”算法，它负责根据环境反馈（奖励）来更新智能体的行为策略。
+在这里，我们改变的是“策略网络”的结构（Policy Network Architecture）：
+- 之前的版本可能使用 MLP (多层感知机)，适用于一维向量输入。
+- 本版本使用 CNN (卷积神经网络) 作为特征提取器 (Feature Extractor)，因为我们的观察空间变成了 3 通道的网格图像 (20x20x3)。
+- CNN 提取出的图像特征向量，最终还是输入给 PPO 算法进行决策。
 
 实现思路：
-1.  **环境准备**：首先检查并创建用于存储训练模型 (`models/PPO`) 和 TensorBoard 日志 (`logs`) 的目录。
-2.  **环境初始化**：实例化自定义的 `SnakeEnv` 游戏环境。
-    *   使用 `make_vec_env` 创建 4 个并行环境，这样可以在同一时间内收集更多的样本，从而加快训练速度。
-3.  **模型构建**：初始化 `stable_baselines3` 库中的 PPO (Proximal Policy Optimization) 模型。
-    *   使用 `CnnPolicy` (卷积神经网络策略)，因为观察空间现在是 3 通道的网格图像 (Head, Body, Food)。
-    *   CNN 能更好地理解空间结构，避免死胡同和围困。
-4.  **模型训练**：调用 `model.learn` 开始训练，总共进行 2,000,000 个时间步 (Timesteps)。
-5.  **模型保存**：训练完成后，将模型保存为 zip 文件，供后续推理使用。
+1.  **环境准备**：检查并创建 `models/CNN` 和 `logs` 目录。
+2.  **环境初始化**：实例化 `SnakeEnv` (来自 cnnsnake_env.py)，观察空间为 3 通道图像。
+    *   使用 `SubprocVecEnv` 创建并行环境，利用多核 CPU 加速采样。
+3.  **模型构建**：初始化 `stable_baselines3` 的 `PPO` 模型。
+    *   **关键点**：使用 `CnnPolicy` 策略。
+    *   **关键点**：传入 `policy_kwargs` 指定 `CustomCNN` 类，以适配 20x20 的小尺寸网格 (避免默认 CNN 降维过度)。
+4.  **模型训练**：执行 `model.learn` 进行 200 万步训练。
+5.  **早停机制**：使用 `EarlyStoppingCallback` 防止过拟合或无效训练。
 """
 
-from snake_env import SnakeEnv
+from cnnsnake_env import SnakeEnv
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import SubprocVecEnv
 from stable_baselines3.common.logger import configure
@@ -231,7 +239,7 @@ def plot_results(log_dir):
 
 def main():
     # 创建目录
-    models_dir = "models/PPO"
+    models_dir = "models/CNN"
     log_dir = "logs"
 
     if not os.path.exists(models_dir):
@@ -282,6 +290,7 @@ def main():
         batch_size=256, # 每次梯度下降的 batch 大小
         n_epochs=10,
         gamma=0.99,
+        ent_coef=0.01, # 增加熵系数，鼓励探索，避免过早陷入局部最优 (如一直转圈或撞墙)
         verbose=1,
         tensorboard_log=log_dir,
         device="cuda"  # 如果可用，使用 CUDA
@@ -297,8 +306,8 @@ def main():
 
     # 实例化早停回调
     # 每 50,000 步检查一次
-    # 如果连续 5 次提升都小于 5 分，则停止 (更有耐心的早停)
-    early_stop_callback = EarlyStoppingCallback(check_freq_steps=50000, min_delta=5.0, patience=5)
+    # 放宽早停条件：只要有微小提升 (min_delta=0.5) 就继续，且耐心增加到 20 次 (至少多跑 100万步)
+    early_stop_callback = EarlyStoppingCallback(check_freq_steps=50000, min_delta=0.5, patience=20)
 
     model.learn(total_timesteps=TIMESTEPS, callback=early_stop_callback)
 

@@ -23,7 +23,6 @@ from gymnasium import spaces
 import numpy as np
 import pygame
 import random
-import math
 
 class SnakeEnv(gym.Env):
     metadata = {'render_modes': ['human', 'rgb_array'], 'render_fps': 15}

@@ -12,7 +12,7 @@
 5.  **模型保存**：训练完成后，将模型保存为 zip 文件，供后续推理使用。
 """
 
-from snake_env import SnakeEnv
+from pposnake_env import SnakeEnv
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import SubprocVecEnv
 from stable_baselines3.common.logger import configure
