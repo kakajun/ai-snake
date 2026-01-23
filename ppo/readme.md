@@ -69,3 +69,17 @@ AI 看到的不是画面，而是以下 **11 个布尔/数值特征**：
 训练 10万步后的典型表现：
 *   **平均得分**: > 130 分 (相当于吃到 ~12 个食物)
 *   **生存能力**: 极少撞墙，能灵活避障。
+
+## 参数的含义。
+- **ep_len_mean**: 表示平均每个episode的步数（即时间步数）。
+- **ep_rew_mean**: 表示平均每个episode的奖励总和。
+- **episodes**: 表示已经完成的episode数。
+- **fps**: 表示每秒处理的训练步数（frames per second）。
+- **time_elapsed**: 表示训练已经花费的时间（以秒为单位）。
+- **total_timesteps**: 表示已经执行的总训练步数。
+- **actor_loss**: 表示Actor网络的损失值。
+- **critic_loss**: 表示Critic网络的损失值。
+- **ent_coef**: 表示当前的entropy系数。
+- **ent_coef_loss**: 表示entropy系数的损失值。
+- **learning_rate**: 表示当前的学习率。
+- **n_updates**: 表示已经执行的优化步数。
