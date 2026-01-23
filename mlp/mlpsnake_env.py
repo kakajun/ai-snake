@@ -31,9 +31,17 @@ class SnakeEnv(gym.Env):
         # 动作空间: 0: 上, 1: 下, 2: 左, 3: 右
         self.action_space = spaces.Discrete(4)
 
-        # 升级版观察空间: 35 维向量
+        # 升级版观察空间: 35 维向量 -> 36维
+        # 1. 基础射线 (8方向 * 3属性) = 24
+        # 2. 移动方向 One-Hot = 4
+        # 3. 食物方位 One-Hot = 4
+        # 4. 新增策略特征:
+        #    - 距离尾巴的距离 (归一化)
+        #    - 当前位置可达的空格数量 (Flood Fill，归一化，判断是否进入死胡同)
+        #    - 身体紧凑度 (周围有多少格子是身体，鼓励盘着走)
+        #    - [NEW] 是否能连通尾巴 (1.0/0.0)
         self.observation_space = spaces.Box(
-            low=0, high=1, shape=(35,), dtype=np.float32
+            low=0, high=1, shape=(36,), dtype=np.float32
         )
 
         self.snake = []
@@ -44,6 +52,8 @@ class SnakeEnv(gym.Env):
         self.steps = 0
         self.max_steps = 200 * self.grid_size * self.grid_size
         self.prev_distance = 0
+        # 记录最近的访问位置，用于检测是否在转圈
+        self.visited_locations = deque(maxlen=20)
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -53,6 +63,7 @@ class SnakeEnv(gym.Env):
                       (self.grid_size // 2 - 1, self.grid_size // 2),
                       (self.grid_size // 2 - 2, self.grid_size // 2)]
         self.snake_set = set(self.snake)  # 同步集合
+        self.visited_locations.clear()   # 清空访问记录
         self.direction = 3
         self.score = 0
         self.steps = 0
@@ -111,7 +122,13 @@ class SnakeEnv(gym.Env):
             # 危险预警惩罚：如果走入了死胡同 (可用空间 < 蛇身长度的 40%)
             # 极度严厉的惩罚：与其进死胡同，不如现在就去死
             if space_ratio < 0.4 and len(self.snake) > 10:
-                reward -= 10.0  # 惩罚翻倍！-5.0 -> -10.0
+                reward -= 10.0
+
+            # 闭环惩罚：如果当前位置最近已经来过多次，说明在转圈
+            # 逻辑：如果最近20步内，有超过4次出现在同一个位置附近，视为消极转圈
+            if new_head in self.visited_locations:
+                reward -= 2.0  # 转圈惩罚，逼它去探索新区域
+            self.visited_locations.append(new_head)
 
             if new_head == self.food:
                 reward = 10
@@ -132,8 +149,11 @@ class SnakeEnv(gym.Env):
                     reward -= 1.5
                 self.prev_distance = current_distance
 
-            # 存活奖励
-            reward += 0.01
+            # 存活奖励 (动态调整)
+            # 初期 (短蛇) 奖励极低，防止它为了刷分而转圈不吃东西
+            # 后期 (长蛇) 奖励提高，鼓励它在艰难的环境下活下去
+            survival_bonus = 0.01 * (len(self.snake) / self.grid_size)
+            reward += survival_bonus
 
         self.steps += 1
         truncated = False
@@ -229,33 +249,58 @@ class SnakeEnv(gym.Env):
             self.food[1] < head[1], self.food[1] > head[1]
         ])
 
-        # 4. 高级策略特征 (3维)
+        # 4. 高级策略特征 (3维 -> 4维)
 
         # A. 尾巴距离 (避免围死自己时找不到尾巴)
         tail = self.snake[-1]
         dist_tail = (abs(head[0] - tail[0]) +
                      abs(head[1] - tail[1])) / (self.grid_size * 2)
 
-        # B. 连通区域比率 (Flood Fill) - 最耗时但最有用
-        # 为了性能，仅每5步或危险时计算，或者简化计算
-        # 这里简化：仅计算当前方向前进一步后的连通性（已在step里的reward计算过，这里作为observation输入）
-        # 为了实时性，这里直接再次快速计算
+        # B. 连通区域比率 (Flood Fill)
         available_space = self._flood_fill(head)
         space_ratio = available_space / \
             (self.grid_size * self.grid_size - len(self.snake) + 1)
 
-        # C. 身体紧凑度 (周围有多少格子是身体)
-        # 鼓励盘着走
+        # C. 身体紧凑度
         body_neighbors = 0
         for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
             nx, ny = head[0] + dx, head[1] + dy
-            if (nx, ny) in self.snake_set:  # 使用 O(1) 查找
+            if (nx, ny) in self.snake_set:
                 body_neighbors += 1
         compactness = body_neighbors / 4.0
 
-        state.extend([dist_tail, space_ratio, compactness])
+        # D. [NEW] 闭环风险预警 (Loop Risk)
+        # 算法原理：检查当前位置是否能通过 BFS 找到尾巴。如果找不到尾巴，说明已经形成了死循环包围圈，或者进入了无法撤退的死胡同。
+        # 这是一个比单纯 Flood Fill 更强的信号：只要能连通尾巴，就理论上永远不死。
+        can_reach_tail = 1.0 if self._can_reach_tail(head) else 0.0
+
+        state.extend([dist_tail, space_ratio, compactness, can_reach_tail])
 
         return np.array(state, dtype=np.float32)
+
+    def _can_reach_tail(self, start_node):
+        """检查从 start_node 是否能到达蛇尾 (BFS)"""
+        tail = self.snake[-1]
+        # 尾巴在下一帧会移动，所以实际上尾巴的位置是安全的空地
+        # 但为了算法稳健，我们直接把当前尾巴视为目标
+        queue = deque([start_node])
+        visited = set([start_node])
+
+        while queue:
+            cx, cy = queue.popleft()
+            if (cx, cy) == tail:
+                return True
+
+            for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
+                nx, ny = cx + dx, cy + dy
+                if (0 <= nx < self.grid_size and
+                    0 <= ny < self.grid_size and
+                        (nx, ny) not in visited):
+                    # 关键：除了尾巴，其他身体部位都是障碍
+                    if (nx, ny) not in self.snake_set or (nx, ny) == tail:
+                        visited.add((nx, ny))
+                        queue.append((nx, ny))
+        return False
 
     def render(self):
         return self._render_frame()
