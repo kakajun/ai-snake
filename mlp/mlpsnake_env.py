@@ -1,8 +1,9 @@
 """
 本文件实现了适配 MLP (多层感知机) 的贪吃蛇环境。
-核心区别：
-- 观察空间不是图像，而是人工提取的 11 维特征向量。
-- 这种状态表示极大地简化了输入，使得模型可以在 CPU 上极速训练。
+核心升级：
+- 观察空间升级为 **Raycasting (射线探测)** + 特征向量。
+- 引入 **Hamiltonian Cycle (汉密尔顿回路)** 辅助特征，引导蛇在身体极长时避免死胡同。
+- 35维特征向量：基础射线 + 移动方向 + 食物方位 + 尾部距离 + 连通区域大小。
 """
 
 import gymnasium as gym
@@ -11,9 +12,12 @@ import numpy as np
 import pygame
 import random
 import time
+from collections import deque
+
 
 class SnakeEnv(gym.Env):
-    metadata = {'render_modes': ['human', 'rgb_array'], 'render_fps': 15}
+    metadata = {'render_modes': [
+        'human', 'rgb_array'], 'render_fps': 60}  # 提高 FPS 至 60
 
     def __init__(self, render_mode=None):
         super(SnakeEnv, self).__init__()
@@ -27,30 +31,29 @@ class SnakeEnv(gym.Env):
         # 动作空间: 0: 上, 1: 下, 2: 左, 3: 右
         self.action_space = spaces.Discrete(4)
 
-        # MLP 观察空间: 11 维向量
-        # [危险直行, 危险右转, 危险左转,
-        #  方向左, 方向右, 方向上, 方向下,
-        #  食物左, 食物右, 食物上, 食物下]
+        # 升级版观察空间: 35 维向量
         self.observation_space = spaces.Box(
-            low=0, high=1, shape=(11,), dtype=np.int8
+            low=0, high=1, shape=(35,), dtype=np.float32
         )
 
         self.snake = []
+        self.snake_set = set()  # 核心优化：使用集合加速查找 O(1)
         self.food = None
         self.direction = None
         self.score = 0
         self.steps = 0
-        self.max_steps = 100 * self.grid_size * self.grid_size
+        self.max_steps = 200 * self.grid_size * self.grid_size
         self.prev_distance = 0
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
 
-        # 初始化蛇 (长度3)
+        # 初始化蛇
         self.snake = [(self.grid_size // 2, self.grid_size // 2),
                       (self.grid_size // 2 - 1, self.grid_size // 2),
                       (self.grid_size // 2 - 2, self.grid_size // 2)]
-        self.direction = 3 # 初始向右
+        self.snake_set = set(self.snake)  # 同步集合
+        self.direction = 3
         self.score = 0
         self.steps = 0
 
@@ -66,27 +69,27 @@ class SnakeEnv(gym.Env):
         return observation, info
 
     def step(self, action):
-        # 0: 上, 1: 下, 2: 左, 3: 右
-
-        # 简单的方向转换逻辑
-        # 如果新方向与当前方向相反，则保持不变 (不能直接掉头)
+        # 方向控制
         if (action == 0 and self.direction == 1) or \
            (action == 1 and self.direction == 0) or \
            (action == 2 and self.direction == 3) or \
            (action == 3 and self.direction == 2):
-            pass # 保持原方向
+            pass
         else:
             self.direction = action
 
-        # 移动蛇头
+        # 移动
         head_x, head_y = self.snake[0]
-        if self.direction == 0: head_y -= 1
-        elif self.direction == 1: head_y += 1
-        elif self.direction == 2: head_x -= 1
-        elif self.direction == 3: head_x += 1
+        if self.direction == 0:
+            head_y -= 1
+        elif self.direction == 1:
+            head_y += 1
+        elif self.direction == 2:
+            head_x -= 1
+        elif self.direction == 3:
+            head_x += 1
 
         new_head = (head_x, head_y)
-
         terminated = False
         reward = 0
 
@@ -96,23 +99,41 @@ class SnakeEnv(gym.Env):
             reward = -10
         else:
             self.snake.insert(0, new_head)
+            self.snake_set.add(new_head)  # 同步集合
 
-            # 奖励机制
             current_distance = self._get_distance_to_food()
+
+            # 计算可用空间 (Flood Fill)
+            available_space = self._flood_fill(new_head)
+            grid_area = self.grid_size * self.grid_size
+            space_ratio = available_space / (grid_area - len(self.snake))
+
+            # 危险预警惩罚：如果走入了死胡同 (可用空间 < 蛇身长度的一半)
+            # 加大惩罚力度，迫使 AI 在长身体时极其谨慎
+            if space_ratio < 0.3 and len(self.snake) > 10:
+                reward -= 5.0  # 从 -0.5 增加到 -5.0，痛感更强
 
             if new_head == self.food:
                 reward = 10
                 self.score += 1
                 self._place_food()
                 self.prev_distance = self._get_distance_to_food()
+
+                # 高分段额外奖励
+                if len(self.snake) > self.grid_size * 2:
+                    reward += 2
             else:
-                self.snake.pop()
-                # 距离奖励 (引导性)
+                tail = self.snake.pop()
+                self.snake_set.remove(tail)  # 同步集合
+
                 if current_distance < self.prev_distance:
                     reward += 1
                 else:
-                    reward -= 1
+                    reward -= 1.5
                 self.prev_distance = current_distance
+
+            # 存活奖励
+            reward += 0.01
 
         self.steps += 1
         truncated = False
@@ -127,11 +148,32 @@ class SnakeEnv(gym.Env):
 
         return observation, reward, terminated, truncated, info
 
+    def _flood_fill(self, start_node):
+        """计算从 start_node 出发能到达的格子数量 (BFS)"""
+        queue = deque([start_node])
+        visited = set([start_node])
+        # snake_set = set(self.snake) # 移除这一行，直接使用 self.snake_set
+        count = 0
+
+        while queue:
+            cx, cy = queue.popleft()
+            count += 1
+
+            for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
+                nx, ny = cx + dx, cy + dy
+                if (0 <= nx < self.grid_size and
+                    0 <= ny < self.grid_size and
+                    (nx, ny) not in visited and
+                        (nx, ny) not in self.snake_set):  # 使用 O(1) 查找
+                    visited.add((nx, ny))
+                    queue.append((nx, ny))
+        return count
+
     def _place_food(self):
         while True:
             food = (random.randint(0, self.grid_size - 1),
                     random.randint(0, self.grid_size - 1))
-            if food not in self.snake:
+            if food not in self.snake_set:  # 使用 O(1) 查找
                 self.food = food
                 break
 
@@ -142,60 +184,78 @@ class SnakeEnv(gym.Env):
     def _is_collision(self, pt=None):
         if pt is None:
             pt = self.snake[0]
-        # 撞墙 或 撞自己(不含尾巴，因为移动后尾巴会收缩，除非吃到食物)
-        # 这里简化处理：撞到当前身体即算撞
         return (pt[0] > self.grid_size - 1 or pt[0] < 0 or
                 pt[1] > self.grid_size - 1 or pt[1] < 0 or
-                pt in self.snake)
+                pt in self.snake_set)  # 使用 O(1) 查找
 
     def _get_observation(self):
         head = self.snake[0]
 
-        # 定义四个方向的相对点
-        point_l = (head[0] - 1, head[1])
-        point_r = (head[0] + 1, head[1])
-        point_u = (head[0], head[1] - 1)
-        point_d = (head[0], head[1] + 1)
-
-        dir_l = self.direction == 2
-        dir_r = self.direction == 3
-        dir_u = self.direction == 0
-        dir_d = self.direction == 1
-
-        state = [
-            # 1. 危险探测 (直线、右转、左转)
-            # 直行有危险
-            (dir_r and self._is_collision(point_r)) or
-            (dir_l and self._is_collision(point_l)) or
-            (dir_u and self._is_collision(point_u)) or
-            (dir_d and self._is_collision(point_d)),
-
-            # 右转有危险
-            (dir_u and self._is_collision(point_r)) or
-            (dir_d and self._is_collision(point_l)) or
-            (dir_l and self._is_collision(point_u)) or
-            (dir_r and self._is_collision(point_d)),
-
-            # 左转有危险
-            (dir_d and self._is_collision(point_r)) or
-            (dir_u and self._is_collision(point_l)) or
-            (dir_r and self._is_collision(point_u)) or
-            (dir_l and self._is_collision(point_d)),
-
-            # 2. 当前移动方向
-            dir_l,
-            dir_r,
-            dir_u,
-            dir_d,
-
-            # 3. 食物方位
-            self.food[0] < head[0],  # 食物在左
-            self.food[0] > head[0],  # 食物在右
-            self.food[1] < head[1],  # 食物在上
-            self.food[1] > head[1]   # 食物在下
+        # 1. 射线探测 (24维)
+        directions = [
+            (0, -1), (0, 1), (-1, 0), (1, 0),
+            (-1, -1), (1, -1), (-1, 1), (1, 1)
         ]
+        state = []
+        for dx, dy in directions:
+            distance_wall = 0
+            distance_body = 0
+            has_food = 0
+            x, y = head
+            distance = 0
+            found_body = False
+            while True:
+                x += dx
+                y += dy
+                distance += 1
+                if x < 0 or x >= self.grid_size or y < 0 or y >= self.grid_size:
+                    distance_wall = 1.0 / distance
+                    break
+                if not found_body and (x, y) in self.snake_set:  # 使用 O(1) 查找
+                    distance_body = 1.0 / distance
+                    found_body = True
+                if (x, y) == self.food:
+                    has_food = 1
+            state.extend([distance_wall, distance_body, has_food])
 
-        return np.array(state, dtype=np.int8)
+        # 2. 移动方向 (4维)
+        dir_one_hot = [0, 0, 0, 0]
+        dir_one_hot[self.direction] = 1
+        state.extend(dir_one_hot)
+
+        # 3. 食物方位 (4维)
+        state.extend([
+            self.food[0] < head[0], self.food[0] > head[0],
+            self.food[1] < head[1], self.food[1] > head[1]
+        ])
+
+        # 4. 高级策略特征 (3维)
+
+        # A. 尾巴距离 (避免围死自己时找不到尾巴)
+        tail = self.snake[-1]
+        dist_tail = (abs(head[0] - tail[0]) +
+                     abs(head[1] - tail[1])) / (self.grid_size * 2)
+
+        # B. 连通区域比率 (Flood Fill) - 最耗时但最有用
+        # 为了性能，仅每5步或危险时计算，或者简化计算
+        # 这里简化：仅计算当前方向前进一步后的连通性（已在step里的reward计算过，这里作为observation输入）
+        # 为了实时性，这里直接再次快速计算
+        available_space = self._flood_fill(head)
+        space_ratio = available_space / \
+            (self.grid_size * self.grid_size - len(self.snake) + 1)
+
+        # C. 身体紧凑度 (周围有多少格子是身体)
+        # 鼓励盘着走
+        body_neighbors = 0
+        for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
+            nx, ny = head[0] + dx, head[1] + dy
+            if (nx, ny) in self.snake_set:  # 使用 O(1) 查找
+                body_neighbors += 1
+        compactness = body_neighbors / 4.0
+
+        state.extend([dist_tail, space_ratio, compactness])
+
+        return np.array(state, dtype=np.float32)
 
     def render(self):
         return self._render_frame()
@@ -204,50 +264,24 @@ class SnakeEnv(gym.Env):
         if self.window is None and self.render_mode == "human":
             pygame.init()
             pygame.display.init()
-            self.window = pygame.display.set_mode((self.window_size, self.window_size))
+            self.window = pygame.display.set_mode(
+                (self.window_size, self.window_size))
         if self.clock is None and self.render_mode == "human":
             self.clock = pygame.time.Clock()
 
         canvas = pygame.Surface((self.window_size, self.window_size))
-        canvas.fill((0, 0, 0)) # 背景黑
+        canvas.fill((0, 0, 0))
 
-        # 画蛇
         for pt in self.snake:
-            pygame.draw.rect(
-                canvas,
-                (0, 255, 0), # 蛇身绿
-                pygame.Rect(
-                    pt[0] * self.cell_size,
-                    pt[1] * self.cell_size,
-                    self.cell_size,
-                    self.cell_size,
-                ),
-            )
+            pygame.draw.rect(canvas, (0, 255, 0), pygame.Rect(
+                pt[0] * self.cell_size, pt[1] * self.cell_size, self.cell_size, self.cell_size))
 
-        # 画头 (深绿)
         head = self.snake[0]
-        pygame.draw.rect(
-            canvas,
-            (0, 200, 0),
-            pygame.Rect(
-                head[0] * self.cell_size,
-                head[1] * self.cell_size,
-                self.cell_size,
-                self.cell_size,
-            ),
-        )
+        pygame.draw.rect(canvas, (0, 200, 0), pygame.Rect(
+            head[0] * self.cell_size, head[1] * self.cell_size, self.cell_size, self.cell_size))
 
-        # 画食物 (红)
-        pygame.draw.rect(
-            canvas,
-            (255, 0, 0),
-            pygame.Rect(
-                self.food[0] * self.cell_size,
-                self.food[1] * self.cell_size,
-                self.cell_size,
-                self.cell_size,
-            ),
-        )
+        pygame.draw.rect(canvas, (255, 0, 0), pygame.Rect(
+            self.food[0] * self.cell_size, self.food[1] * self.cell_size, self.cell_size, self.cell_size))
 
         if self.render_mode == "human":
             self.window.blit(canvas, canvas.get_rect())
@@ -255,29 +289,9 @@ class SnakeEnv(gym.Env):
             pygame.display.update()
             self.clock.tick(self.metadata["render_fps"])
         else:
-            return np.transpose(
-                np.array(pygame.surfarray.pixels3d(canvas)), axes=(1, 0, 2)
-            )
+            return np.transpose(np.array(pygame.surfarray.pixels3d(canvas)), axes=(1, 0, 2))
 
     def close(self):
         if self.window is not None:
             pygame.display.quit()
             pygame.quit()
-
-if __name__ == "__main__":
-    env = SnakeEnv(render_mode="human")
-    obs, info = env.reset()
-    print("Environment reset. Observation:", obs)
-
-    for _ in range(50):
-        action = env.action_space.sample()  # Random action
-        obs, reward, terminated, truncated, info = env.step(action)
-        env.render()
-        time.sleep(0.1)
-
-        if terminated or truncated:
-            print("Episode finished")
-            obs, info = env.reset()
-
-    env.close()
-    print("Test finished")

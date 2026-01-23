@@ -36,6 +36,7 @@ class EarlyStoppingCallback(BaseCallback):
     简化版早停回调（适配CPU，减少计算开销）
     连续patience轮平均得分提升<min_delta则停止训练
     """
+
     def __init__(self, check_freq_steps: int, min_delta: float = 5.0, patience: int = 3, verbose: int = 1):
         super().__init__(verbose)
         self.check_freq_steps = check_freq_steps
@@ -50,9 +51,11 @@ class EarlyStoppingCallback(BaseCallback):
             self.next_check += self.check_freq_steps
             # 仅保留核心逻辑，减少CPU计算
             if len(self.model.ep_info_buffer) >= 50:  # 至少50个episode再评估，减少波动
-                mean_reward = np.mean([ep_info["r"] for ep_info in list(self.model.ep_info_buffer)[-50:]])
+                mean_reward = np.mean(
+                    [ep_info["r"] for ep_info in list(self.model.ep_info_buffer)[-50:]])
                 if self.verbose > 0:
-                    print(f"[{self.num_timesteps}步] 平均得分: {mean_reward:.2f}, 上一轮: {self.last_mean_reward:.2f}")
+                    print(
+                        f"[{self.num_timesteps}步] 平均得分: {mean_reward:.2f}, 上一轮: {self.last_mean_reward:.2f}")
 
                 improvement = mean_reward - self.last_mean_reward
                 if improvement < self.min_delta:
@@ -102,9 +105,12 @@ def plot_results(log_dir):
         df_all['total_steps'] = df_all['l'].cumsum()
 
         plt.figure(figsize=(10, 5))  # 缩小画布，减少CPU渲染开销
-        plt.plot(df_all['total_steps'], df_all['r'], label='单局得分', alpha=0.3, color='blue')
-        df_all['r_mean'] = df_all['r'].rolling(window=50, min_periods=1).mean()  # 缩小滑动窗口
-        plt.plot(df_all['total_steps'], df_all['r_mean'], label='50局平均得分', color='red', linewidth=2)
+        plt.plot(df_all['total_steps'], df_all['r'],
+                 label='单局得分', alpha=0.3, color='blue')
+        df_all['r_mean'] = df_all['r'].rolling(
+            window=50, min_periods=1).mean()  # 缩小滑动窗口
+        plt.plot(df_all['total_steps'], df_all['r_mean'],
+                 label='50局平均得分', color='red', linewidth=2)
 
         plt.xlabel('训练步数')
         plt.ylabel('得分')
@@ -121,8 +127,10 @@ def plot_results(log_dir):
             df = pd.read_csv(progress_path)
             if 'train/loss' in df.columns and 'train/value_loss' in df.columns:
                 plt.figure(figsize=(10, 5))
-                plt.plot(df['time/total_timesteps'], df['train/loss'], label='总损失')
-                plt.plot(df['time/total_timesteps'], df['train/value_loss'], label='价值损失')
+                plt.plot(df['time/total_timesteps'],
+                         df['train/loss'], label='总损失')
+                plt.plot(df['time/total_timesteps'],
+                         df['train/value_loss'], label='价值损失')
                 plt.xlabel('训练步数')
                 plt.ylabel('损失值')
                 plt.title('训练损失（纯CPU）')
@@ -144,38 +152,44 @@ def main():
     # 2. 配置日志（仅保留必要输出，减少CPU开销）
     new_logger = configure(log_dir, ["stdout", "csv"])
 
-    # 3. 创建CPU优化的并行环境
-    # 核心：CPU并行数=核心数-1，避免系统卡死
+    # 3. 创建高性能并行环境 (针对Intel Core Ultra 7 265KF优化)
+    # 265KF拥有20核心(8P+12E)，我们可以充分利用
     try:
         cpu_core_num = multiprocessing.cpu_count()
     except:
-        cpu_core_num = 4  # 兜底值
-    num_cpu = max(1, cpu_core_num - 1)  # 保留1个核心给系统
-    print(f"CPU核心数: {cpu_core_num}，使用{num_cpu}个并行环境")
+        cpu_core_num = 20  # 265KF默认核心数
 
-    # 改用SubprocVecEnv但降低并行数，适配CPU
+    # 留1-2个核心给系统和后台，其余全部用于训练
+    # 对于混合架构(P+E核)，操作系统通常会自动调度，无需手动绑定
+    num_cpu = max(1, cpu_core_num - 1)
+    print(f"检测到CPU核心数: {cpu_core_num}，将使用{num_cpu}个并行环境榨干性能")
+
+    # 改用SubprocVecEnv
     env = SubprocVecEnv([make_env(i, log_dir=log_dir) for i in range(num_cpu)])
 
-    # 4. 初始化PPO模型（纯CPU优化版）
-    print("初始化纯CPU的MLP策略PPO模型...")
+    # 4. 初始化PPO模型（高性能CPU配置）
+    print("初始化高性能CPU配置的PPO模型...")
     model = PPO(
-        "MlpPolicy",  # 换回MLP，放弃CNN（CPU扛不动）
+        "MlpPolicy",
         env,
         learning_rate=0.0003,
-        n_steps=1024,  # 从2048减半，减少单轮计算量
-        batch_size=128,  # 从256减半，适配CPU内存
-        n_epochs=8,  # 从10减到8，减少迭代次数
+        n_steps=2048,    # 恢复标准步数，利用大内存优势
+        batch_size=512,  # 增大Batch Size，265KF的缓存和吞吐量完全能处理
+        n_epochs=10,     # 恢复标准训练轮数，保证收敛质量
         gamma=0.99,
-        ent_coef=0.005,  # 降低熵系数，减少CPU计算
+        gae_lambda=0.95,
+        clip_range=0.2,
+        ent_coef=0.01,
+        policy_kwargs=dict(net_arch=[512, 512, 256]),  # 大幅增加网络深度和宽度
         verbose=1,
-        tensorboard_log=None,  # 关闭tensorboard，减少CPU开销
-        device="cpu"  # 明确指定CPU
+        tensorboard_log=None,  # 如果想看图表可以开启，但在极速训练时会拖慢一点点IO
+        device="cpu"     # 训练阶段CPU往往比NPU/GPU（对于这种小模型）更快，因为没有数据拷贝开销
     )
     model.set_logger(new_logger)
 
     # 5. 训练配置（适配CPU，降低总步数）
     # 纯CPU下100万步足够收敛，无需200万步
-    TIMESTEPS = 1000000
+    TIMESTEPS = 5000000
     print(f"开始纯CPU训练，总步数: {TIMESTEPS}")
 
     # 6. 早停回调（适配CPU，降低检查频率）
