@@ -208,7 +208,7 @@ def plot_results(log_dir):
         plt.legend()
         plt.grid(True)
 
-        save_path = os.path.join(log_dir, "reward_plot.png")
+        save_path = os.path.join(log_dir, "cnnreward_plot.png")
         plt.savefig(save_path)
         plt.close()
         print(f"Reward plot saved to {save_path}")
@@ -229,7 +229,7 @@ def plot_results(log_dir):
                 plt.legend()
                 plt.grid(True)
 
-                save_path = os.path.join(log_dir, "loss_plot.png")
+                save_path = os.path.join(log_dir, "cnnloss_plot.png")
                 plt.savefig(save_path)
                 plt.close()
                 print(f"Loss plot saved to {save_path}")

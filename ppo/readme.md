@@ -71,15 +71,15 @@ AI 看到的不是画面，而是以下 **11 个布尔/数值特征**：
 *   **生存能力**: 极少撞墙，能灵活避障。
 
 ## 参数的含义。
-- **ep_len_mean**: 表示平均每个episode的步数（即时间步数）。
-- **ep_rew_mean**: 表示平均每个episode的奖励总和。
+- **ep_len_mean** (Episode Length Mean): 表示平均每个episode的步数（即时间步数）。
+- **ep_rew_mean** (Episode Reward Mean): 表示平均每个episode的奖励总和。
 - **episodes**: 表示已经完成的episode数。
-- **fps**: 表示每秒处理的训练步数（frames per second）。
+- **fps** (Frames Per Second): 表示每秒处理的训练步数。
 - **time_elapsed**: 表示训练已经花费的时间（以秒为单位）。
 - **total_timesteps**: 表示已经执行的总训练步数。
-- **actor_loss**: 表示Actor网络的损失值。
-- **critic_loss**: 表示Critic网络的损失值。
-- **ent_coef**: 表示当前的entropy系数。
-- **ent_coef_loss**: 表示entropy系数的损失值。
-- **learning_rate**: 表示当前的学习率。
-- **n_updates**: 表示已经执行的优化步数。
+- **actor_loss** (Actor Loss): 表示Actor网络的损失值。
+- **critic_loss** (Critic Loss): 表示Critic网络的损失值。
+- **ent_coef** (Entropy Coefficient): 表示当前的entropy系数。
+- **ent_coef_loss** (Entropy Coefficient Loss): 表示entropy系数的损失值。
+- **learning_rate** (Learning Rate): 表示当前的学习率。
+- **n_updates** (Number of Updates): 表示已经执行的优化步数。
