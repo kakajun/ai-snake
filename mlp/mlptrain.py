@@ -193,14 +193,14 @@ def main():
         "MlpPolicy",
         env,
         learning_rate=0.0003,
-        n_steps=4096,    # 翻倍！让每个 CPU 核心一次跑更久，减少进程间通信频率
-        batch_size=2048,  # 翻倍！265KF 的 L3 缓存很大，大 Batch 能减少 Python 开销
+        n_steps=2048,    # 优化：适当减小步长，加快更新频率
+        batch_size=1024,  # 优化：适配 n_steps
         n_epochs=10,
         gamma=0.99,
         gae_lambda=0.95,
         clip_range=0.2,
         ent_coef=0.01,
-        policy_kwargs=dict(net_arch=[512, 512, 256]),
+        policy_kwargs=dict(net_arch=[256, 256]), # 优化：简化网络结构，[512, 512, 256] 对于贪吃蛇来说有些过剩
         verbose=1,
         tensorboard_log=None,
         device="cpu"
@@ -209,7 +209,7 @@ def main():
 
     # 5. 训练配置（适配CPU，降低总步数）
     # 纯CPU下100万步足够收敛，无需200万步
-    TIMESTEPS = 5000000
+    TIMESTEPS = 4000000
     print(f"开始纯CPU训练，总步数: {TIMESTEPS}")
 
     # 6. 早停回调（适配CPU，降低检查频率）

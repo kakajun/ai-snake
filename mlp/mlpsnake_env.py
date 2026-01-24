@@ -280,6 +280,10 @@ class SnakeEnv(gym.Env):
 
     def _can_reach_tail(self, start_node):
         """检查从 start_node 是否能到达蛇尾 (BFS)"""
+        # 优化：蛇身较短时，几乎不可能自己围死自己，直接返回 True，节省计算
+        if len(self.snake) < self.grid_size * 1.5:
+            return True
+
         tail = self.snake[-1]
         # 尾巴在下一帧会移动，所以实际上尾巴的位置是安全的空地
         # 但为了算法稳健，我们直接把当前尾巴视为目标
