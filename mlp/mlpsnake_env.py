@@ -24,12 +24,13 @@ class SnakeEnv(gym.Env):
     metadata = {'render_modes': [
         'human', 'rgb_array'], 'render_fps': 60}  # 提高 FPS 至 60
 
-    def __init__(self, render_mode=None):
+    def __init__(self, render_mode=None, start_length=3):
         super(SnakeEnv, self).__init__()
         self.grid_size = 20
         self.cell_size = 20
         self.window_size = self.grid_size * self.cell_size
         self.render_mode = render_mode
+        self.start_length = start_length  # 支持长蛇开局
         self.window = None
         self.clock = None
         self.font = None  # 初始化字体
@@ -46,6 +47,7 @@ class SnakeEnv(gym.Env):
         #    - 当前位置可达的空格数量 (Flood Fill，归一化，判断是否进入死胡同)
         #    - 身体紧凑度 (周围有多少格子是身体，鼓励盘着走)
         #    - [NEW] 是否能连通尾巴 (1.0/0.0)
+        #    - [REMOVED] 紧张度 (Tension Level) - 移除人工特征，改用隐式奖励引导
         self.observation_space = spaces.Box(
             low=0, high=1, shape=(36,), dtype=np.float32
         )
@@ -59,20 +61,35 @@ class SnakeEnv(gym.Env):
         self.max_steps = 200 * self.grid_size * self.grid_size
         self.prev_distance = 0
         # 记录最近的访问位置，用于检测是否在转圈
-        self.visited_locations = deque(maxlen=20)
+        self.visited_locations = deque(maxlen=40)  # 增加记忆长度，更严格检测转圈
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
 
         # 初始化蛇
-        self.snake = [(self.grid_size // 2, self.grid_size // 2),
-                      (self.grid_size // 2 - 1, self.grid_size // 2),
-                      (self.grid_size // 2 - 2, self.grid_size // 2)]
+        # 混合开局：训练时随机选择长度，增强泛化能力
+        if self.start_length == "random":
+            actual_start_length = random.randint(3, self.grid_size * 2)
+        else:
+            actual_start_length = self.start_length
+
+        if actual_start_length > 3:
+            self._generate_long_snake(length=actual_start_length)
+        else:
+            self.snake = [(self.grid_size // 2, self.grid_size // 2),
+                          (self.grid_size // 2 - 1, self.grid_size // 2),
+                          (self.grid_size // 2 - 2, self.grid_size // 2)]
+
         self.snake_set = set(self.snake)  # 同步集合
         self.visited_locations.clear()   # 清空访问记录
         self.direction = 3
         self.score = 0
         self.steps = 0
+        # self.tension = 0.0  # 移除紧张度变量
+
+        # 修正：如果初始长度很长，分数应该匹配长度，否则会导致逻辑不一致
+        if actual_start_length > 3:
+            self.score = actual_start_length - 3
 
         self._place_food()
         self.prev_distance = self._get_distance_to_food()
@@ -113,7 +130,7 @@ class SnakeEnv(gym.Env):
         # 碰撞检测
         if self._is_collision(new_head):
             terminated = True
-            reward = -10
+            reward = -50.0  # 调整惩罚：从 -100 回调至 -50，避免习得性无助
         else:
             self.snake.insert(0, new_head)
             self.snake_set.add(new_head)  # 同步集合
@@ -128,37 +145,55 @@ class SnakeEnv(gym.Env):
             # 危险预警惩罚：如果走入了死胡同 (可用空间 < 蛇身长度的 40%)
             # 极度严厉的惩罚：与其进死胡同，不如现在就去死
             if space_ratio < 0.4 and len(self.snake) > 10:
-                reward -= 10.0
+                reward -= 20.0  # 惩罚
 
             # 闭环惩罚：如果当前位置最近已经来过多次，说明在转圈
-            # 逻辑：如果最近20步内，有超过4次出现在同一个位置附近，视为消极转圈
+            # 逻辑：如果最近40步内，有超过4次出现在同一个位置附近，视为消极转圈
             if new_head in self.visited_locations:
-                reward -= 2.0  # 转圈惩罚，逼它去探索新区域
+                reward -= 10.0  # 重罚原地转圈
             self.visited_locations.append(new_head)
 
+            # [NEW] 舒展度奖励 (Sprawl Reward)
+            # 鼓励蛇把身体甩开，而不是盘在一起
+            # 计算所有身体节点到头的平均曼哈顿距离
+            if len(self.snake) > 10:
+                total_dist = 0
+                for body_part in self.snake[1:]:
+                    dist = abs(body_part[0] - new_head[0]) + \
+                        abs(body_part[1] - new_head[1])
+                    total_dist += dist
+                avg_dist = total_dist / (len(self.snake) - 1)
+
+                # 归一化平均距离
+                normalized_avg_dist = avg_dist / self.grid_size
+                # 如果身体舒展 (avg_dist 大)，给予奖励
+                reward += 0.1 * normalized_avg_dist
+
             if new_head == self.food:
-                reward = 10
+                # 动态奖励：平滑缩放 (Smooth Scaling)
+                # 长度越长，吃食奖励越低 (10.0 -> 1.0)
+                # 避免了硬阈值导致的价值函数断裂
+                max_len = self.grid_size * self.grid_size
+                food_reward = 10.0 * (1.0 - len(self.snake) / max_len)
+                reward = max(1.0, food_reward)  # 最低保留 1.0
+
                 self.score += 1
                 self._place_food()
                 self.prev_distance = self._get_distance_to_food()
-
-                # 高分段额外奖励
-                if len(self.snake) > self.grid_size * 2:
-                    reward += 2
             else:
                 tail = self.snake.pop()
                 self.snake_set.remove(tail)  # 同步集合
 
                 if current_distance < self.prev_distance:
-                    reward += 1
+                    reward += 0.5  # 降低引导奖励，避免为了这一丁点分去冒险
                 else:
-                    reward -= 1.5
+                    reward -= 0.6
+
                 self.prev_distance = current_distance
 
-            # 存活奖励 (动态调整)
-            # 初期 (短蛇) 奖励极低，防止它为了刷分而转圈不吃东西
-            # 后期 (长蛇) 奖励提高，鼓励它在艰难的环境下活下去
-            survival_bonus = 0.01 * (len(self.snake) / self.grid_size)
+            # 存活奖励：线性增长
+            # 长度越长，每一步的存活价值越高
+            survival_bonus = 0.01 * len(self.snake)
             reward += survival_bonus
 
         self.steps += 1
@@ -173,6 +208,47 @@ class SnakeEnv(gym.Env):
             self._render_frame()
 
         return observation, reward, terminated, truncated, info
+
+    def _generate_long_snake(self, length):
+        """生成指定长度的随机蛇"""
+        # 简单随机游走生成长蛇
+        # 注意：这可能失败（走进死胡同），所以需要重试机制
+        attempts = 0
+        while attempts < 100:
+            start_x = random.randint(2, self.grid_size - 3)
+            start_y = random.randint(2, self.grid_size - 3)
+            temp_snake = [(start_x, start_y)]
+            temp_set = {(start_x, start_y)}
+
+            success = True
+            for _ in range(length - 1):
+                head = temp_snake[0]
+                neighbors = []
+                for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
+                    nx, ny = head[0] + dx, head[1] + dy
+                    if (0 <= nx < self.grid_size and
+                        0 <= ny < self.grid_size and
+                            (nx, ny) not in temp_set):
+                        neighbors.append((nx, ny))
+
+                if not neighbors:
+                    success = False
+                    break
+
+                next_node = random.choice(neighbors)
+                temp_snake.insert(0, next_node)
+                temp_set.add(next_node)
+
+            if success:
+                self.snake = temp_snake
+                return
+            attempts += 1
+
+        # 如果生成失败，回退到默认长度
+        print("Warning: Failed to generate long snake, fallback to length 3")
+        self.snake = [(self.grid_size // 2, self.grid_size // 2),
+                      (self.grid_size // 2 - 1, self.grid_size // 2),
+                      (self.grid_size // 2 - 2, self.grid_size // 2)]
 
     def _flood_fill(self, start_node):
         """计算从 start_node 出发能到达的格子数量 (BFS)"""
@@ -280,7 +356,26 @@ class SnakeEnv(gym.Env):
         # 这是一个比单纯 Flood Fill 更强的信号：只要能连通尾巴，就理论上永远不死。
         can_reach_tail = 1.0 if self._can_reach_tail(head) else 0.0
 
-        state.extend([dist_tail, space_ratio, compactness, can_reach_tail])
+        # E. [NEW] 计算紧张度 (Tension Level)
+        # 紧张度 = (1 - 空间占比) * 0.4 + (1 - 可达尾巴) * 0.3 + 身体紧凑度 * 0.1 + (蛇长度/总格子数) * 0.2
+        # 新增逻辑：随着吃的食物越多（蛇变长），基础紧张度也会增加
+        # 修正：大幅增加长度对紧张度的影响，因为长度是不可逆的风险
+        # snake_len_ratio = len(self.snake) / (self.grid_size * self.grid_size)
+
+        # 长度超过一半时，直接进入中高紧张状态
+        # base_tension = snake_len_ratio * 0.8  # 权重从 0.2 提升到 0.8
+
+        # self.tension = (1.0 - space_ratio) * 0.4 + \
+        #                (1.0 - can_reach_tail) * 0.3 + \
+        #     compactness * 0.1 + \
+        #     base_tension
+
+        # self.tension = np.clip(self.tension, 0, 1)  # 限制在 0-1 之间
+
+        state.extend([dist_tail, space_ratio, compactness,
+                     can_reach_tail])
+
+        return np.array(state, dtype=np.float32)
 
         return np.array(state, dtype=np.float32)
 
