@@ -6,13 +6,18 @@
 - 35维特征向量：基础射线 + 移动方向 + 食物方位 + 尾部距离 + 连通区域大小。
 """
 
+from collections import deque
+import time
+import random
+import pygame
 import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
-import pygame
-import random
-import time
-from collections import deque
+import warnings
+
+# 忽略 pkg_resources 废弃警告 (来自 pygame)
+warnings.filterwarnings("ignore", category=UserWarning,
+                        module="pygame.pkgdata")
 
 
 class SnakeEnv(gym.Env):
@@ -27,6 +32,7 @@ class SnakeEnv(gym.Env):
         self.render_mode = render_mode
         self.window = None
         self.clock = None
+        self.font = None  # 初始化字体
 
         # 动作空间: 0: 上, 1: 下, 2: 左, 3: 右
         self.action_space = spaces.Discrete(4)
@@ -313,6 +319,7 @@ class SnakeEnv(gym.Env):
         if self.window is None and self.render_mode == "human":
             pygame.init()
             pygame.display.init()
+            self.font = pygame.font.SysFont("Arial", 24)  # 设置字体
             self.window = pygame.display.set_mode(
                 (self.window_size, self.window_size))
         if self.clock is None and self.render_mode == "human":
@@ -333,6 +340,12 @@ class SnakeEnv(gym.Env):
             self.food[0] * self.cell_size, self.food[1] * self.cell_size, self.cell_size, self.cell_size))
 
         if self.render_mode == "human":
+            # 渲染分数
+            if self.font:
+                score_surface = self.font.render(
+                    f"Score: {self.score}", True, (255, 255, 255))
+                canvas.blit(score_surface, (10, 10))
+
             self.window.blit(canvas, canvas.get_rect())
             pygame.event.pump()
             pygame.display.update()
