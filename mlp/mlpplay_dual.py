@@ -12,17 +12,26 @@ def main():
     model_short_path = "models/MLP_Dual/snake_short.zip"
     model_long_path = "models/MLP_Dual/snake_long.zip"
 
-    # 检查模型是否存在
-    if not os.path.exists(model_short_path) or not os.path.exists(model_long_path):
-        print("Models not found! Please run mlptrain_dual.py first.")
-        # 为了演示，如果文件不存在，我们尝试加载旧的单体模型作为替代（仅供测试逻辑）
-        fallback_path = "models/MLP_CPU/snake_ppo_cpu.zip"
+    # 检查模型是否存在并处理缺失情况
+    short_exists = os.path.exists(model_short_path)
+    long_exists = os.path.exists(model_long_path)
+
+    if not short_exists and not long_exists:
+        print("Both models not found! Checking fallback...")
+        fallback_path = "models/PPO/snake_ppo.zip"  # Updated fallback path
         if os.path.exists(fallback_path):
             print(f"Fallback: Loading {fallback_path} for both minds.")
             model_short_path = fallback_path
             model_long_path = fallback_path
         else:
+            print("No models found. Please run mlptrain_dual.py first.")
             return
+    elif not short_exists:
+        print(f"Short mind model not found. Using Long mind model ({model_long_path}) for both.")
+        model_short_path = model_long_path
+    elif not long_exists:
+        print(f"Long mind model not found. Using Short mind model ({model_short_path}) for both.")
+        model_long_path = model_short_path
 
     # Create environment
     env = SnakeEnv(render_mode="human")
